@@ -5,5 +5,6 @@ dist/
 !.env.example
 coverage/
 *.log
+*.tsbuildinfo
 .DS_Store
 apps/api/prisma/*.db

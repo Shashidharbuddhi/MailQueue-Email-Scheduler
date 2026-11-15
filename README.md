@@ -56,7 +56,16 @@ Example schedule body: `{"senderId":"sender-id","recipients":["person@example.co
 
 ## Tests and verification
 
-Run `npm test`, `npm run build`, and `npm run db:generate`. Docker services need to be running before migration or end-to-end exercise. OAuth, Slack DMs, Ethereal delivery and Elasticsearch availability require real local credentials/services. The supplied Figma page was inaccessible to the viewer, so the dashboard is a reasoned implementation and is not claimed as a visual match.
+Verification performed locally on 2026-11-15:
+
+- `npm run db:generate` — passed.
+- `npm run db:migrate` — applied both migrations; a subsequent deploy reported no pending migrations.
+- `npm run build` — API TypeScript compile and Vite production build passed.
+- `npm test` — passed, 2 test files / 3 tests (token encryption and CSV/text recipient parsing).
+- Docker Compose — PostgreSQL healthy; Redis and Elasticsearch running. Elasticsearch returned its cluster health document.
+- HTTP smoke checks — API `/health` returned 200, private `/api/me` returned 401 without login, and Vite `/` returned 200.
+
+The authenticated schedule-to-SMTP flow, Google/Slack OAuth, real Slack DMs, Ethereal send, queue restart recovery, distributed quota behavior and reindex search were not exercised end to end because OAuth/SMTP credentials were not provided. Run `npm test`, `npm run build`, and `npm run db:generate` after changes. The supplied Figma page was inaccessible to the viewer, so the dashboard is a reasoned implementation and is not claimed as a visual match.
 
 ## Feature checklist
 
