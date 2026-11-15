@@ -18,7 +18,7 @@ For a test SMTP account, create an account at https://ethereal.email and set `ET
 ## Architecture
 
 - `apps/web`: React, Vite, TypeScript and Tailwind-compatible design tokens/CSS; typed fetch helpers, recipient parsing and responsive campaign dashboard.
-- `apps/api`: Express API, Google OAuth sessions, validation, tenant ownership, Prisma persistence, BullMQ queue/worker, SMTP, Slack and Elasticsearch integrations.
+- `apps/api`: Express API, Google OAuth sessions, validation, tenant ownership, Prisma 7 persistence with the PostgreSQL driver adapter, BullMQ queue/worker, SMTP, Slack and Elasticsearch integrations. Prisma 7's generated client is written under `apps/api/src/generated` by `npm run db:generate` and is not committed.
 - `apps/api/prisma`: User, Sender, Email and Outbox schema. Every scheduled email and its outbox row commit in one database transaction.
 - Redis persists BullMQ jobs using AOF. The outbox dispatcher recovers unpublished rows and uses deterministic IDs. Its short recovery interval is for publication recovery; BullMQ delayed jobs are the primary scheduler.
 - SIGINT/SIGTERM stops HTTP intake, closes the worker and queue, quits Redis and disconnects Prisma.
@@ -63,6 +63,7 @@ Verification performed locally on 2026-11-15:
 - `npm run build` — API TypeScript compile and Vite production build passed.
 - `npm test` — passed: 3 unit tests across API/web; 2 integration cases are intentionally skipped in this default command.
 - `RUN_INTEGRATION_TESTS=1` service-backed integration — passed 2 tests against local PostgreSQL/Redis, covering auth boundaries and delayed outbox publication.
+- `npm audit` — found 0 vulnerabilities after upgrading runtime and test dependencies.
 - Docker Compose — PostgreSQL healthy; Redis and Elasticsearch running. Elasticsearch returned its cluster health document.
 - HTTP smoke checks — API `/health` returned 200, private `/api/me` returned 401 without login, and Vite `/` returned 200.
 
