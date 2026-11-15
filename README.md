@@ -32,41 +32,17 @@ ELASTICSEARCH_URL=http://localhost:9200
 
 ### 2. Configure the API environment
 
-Create `apps/api/.env`. The API and Prisma workspace commands load environment variables from that file. Add the local service values above and the credentials you want to enable. Example:
+Copy the root example into the API workspace, then edit it. The API and Prisma workspace commands load environment variables from `apps/api/.env`:
 
-```env
-NODE_ENV=development
-API_PORT=4000
-API_URL=http://localhost:4000
-WEB_URL=http://localhost:5173
-DATABASE_URL=postgresql://scheduler:scheduler@localhost:5432/reachinbox?schema=public
-REDIS_URL=redis://localhost:6379
-ELASTICSEARCH_URL=http://localhost:9200
-SESSION_SECRET=replace-with-at-least-32-random-characters
-
-GOOGLE_CLIENT_ID=
-GOOGLE_CLIENT_SECRET=
-GOOGLE_CALLBACK_URL=http://localhost:4000/auth/google/callback
-
-ETHEREAL_HOST=smtp.ethereal.email
-ETHEREAL_PORT=587
-ETHEREAL_USER=
-ETHEREAL_PASSWORD=
-
-SLACK_CLIENT_ID=
-SLACK_CLIENT_SECRET=
-SLACK_CALLBACK_URL=http://localhost:4000/auth/slack/callback
-TOKEN_ENCRYPTION_KEY=
-QUEUE_ADMIN_EMAILS=
-
-WORKER_CONCURRENCY=5
-MIN_SEND_INTERVAL_MS=1000
-SENDER_HOURLY_LIMIT=100
-QUEUE_ATTEMPTS=5
-QUEUE_BACKOFF_MS=5000
+```powershell
+if (-not (Test-Path apps/api/.env)) {
+  Copy-Item .env.example apps/api/.env
+}
 ```
 
-Keep `apps/api/.env` private and out of Git. In development, the API can generate a temporary session secret if `SESSION_SECRET` is omitted, but a stable secret is better when testing OAuth across restarts. Production requires an explicit database URL and session secret. Generate a 32-byte hex token-encryption key with:
+The example includes the full environment variable list and placeholders. Keep `apps/api/.env` private and out of Git. If you already have this file, copy only the settings you need instead of overwriting your credentials.
+
+In development, `SESSION_SECRET` can be omitted to generate an ephemeral value, but use a stable private value when testing OAuth across API restarts. Production requires an explicit database URL and session secret. Generate a 32-byte hex key for Slack token encryption with:
 
 ```powershell
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
