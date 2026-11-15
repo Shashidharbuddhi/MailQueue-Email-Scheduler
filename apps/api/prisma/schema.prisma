@@ -1,0 +1,73 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum EmailStatus {
+  SCHEDULED
+  PROCESSING
+  SENT
+  FAILED
+}
+
+model User {
+  id          String   @id @default(cuid())
+  googleId    String   @unique
+  email       String   @unique
+  name        String
+  avatar      String?
+  slackToken  String?
+  slackTeamId String?
+  slackUserId String?
+  senders     Sender[]
+  emails      Email[]
+  createdAt   DateTime @default(now())
+}
+
+model Sender {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email     String
+  name      String?
+  hourlyLimit Int?
+  createdAt DateTime @default(now())
+  emails    Email[]
+  @@unique([userId, email])
+}
+
+model Email {
+  id          String      @id @default(cuid())
+  userId      String
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  senderId    String
+  sender      Sender      @relation(fields: [senderId], references: [id])
+  recipient   String
+  subject     String
+  body        String      @db.Text
+  status      EmailStatus @default(SCHEDULED)
+  scheduledAt DateTime
+  sentAt      DateTime?
+  messageId   String?
+  previewUrl  String?
+  error       String?
+  createdAt   DateTime    @default(now())
+  outbox      Outbox?
+  @@index([userId, status, scheduledAt])
+  @@index([userId, recipient])
+}
+
+model Outbox {
+  id          String   @id
+  emailId     String   @unique
+  email       Email    @relation(fields: [emailId], references: [id], onDelete: Cascade)
+  availableAt DateTime
+  publishedAt DateTime?
+  attempts    Int      @default(0)
+  createdAt   DateTime @default(now())
+  @@index([publishedAt, availableAt])
+}
