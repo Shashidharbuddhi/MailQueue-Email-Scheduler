@@ -1,86 +1,195 @@
-# ReachInbox email scheduler
+# ReachInbox Email Scheduler
 
-A TypeScript monorepo for scheduling multi-recipient outreach. PostgreSQL is authoritative; BullMQ and Redis provide durable execution and distributed send coordination; the React dashboard provides campaign composition and monitoring.
+A TypeScript monorepo for scheduling email campaigns. The web app is built with React, Vite, and Tailwind CSS. The API uses Express and Prisma. PostgreSQL is the source of truth; BullMQ and Redis coordinate delayed work and distributed sending limits.
 
-## Start locally
+## Requirements
 
-Requirements: Node.js 20+, Docker Desktop with at least 2 GB available for Elasticsearch, and Google OAuth credentials for sign-in.
+- Node.js 20 or later and npm
+- Docker Desktop with enough memory for PostgreSQL, Redis, and Elasticsearch
+- Google OAuth credentials for sign-in
+- Optional: an Ethereal account for SMTP testing, and Slack app credentials for notifications
 
-1. Start infrastructure: `docker compose up -d`. Development defaults point to the included Compose database and use an ephemeral session secret, so the app can start without `.env`.
-2. For Google/Slack/SMTP integrations, copy `.env.example` to `.env` and configure credentials. Production requires explicit `DATABASE_URL` and `SESSION_SECRET`; `SESSION_SECRET` must be at least 32 characters. `TOKEN_ENCRYPTION_KEY` must be 64 hex characters (generate with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`).
-3. Install packages: `npm install`.
-4. Generate Prisma client and migrate: `npm run db:generate` then `npm run db:migrate`.
-5. Start API and web: `npm run dev`.
-6. Open http://localhost:5173. Google sign-in requires an authorized OAuth web client with callback `http://localhost:4000/auth/google/callback` and frontend origin `http://localhost:5173`.
+## Local setup
 
-For a test SMTP account, create an account at https://ethereal.email and set `ETHEREAL_USER` / `ETHEREAL_PASSWORD`. Ethereal captures test email and does not deliver to real inboxes. Each email row shows a preview link when available. Add one or more sender addresses through `POST /api/senders` after signing in.
+### 1. Install dependencies and start infrastructure
 
-## Architecture
+Run these commands from the repository root:
 
-- `apps/web`: React, Vite, TypeScript and Tailwind-compatible design tokens/CSS; typed fetch helpers, recipient parsing and responsive campaign dashboard.
-- `apps/api`: Express API, Google OAuth sessions, validation, tenant ownership, Prisma 7 persistence with the PostgreSQL driver adapter, BullMQ queue/worker, SMTP, Slack and Elasticsearch integrations. Prisma 7's generated client is written under `apps/api/src/generated` by `npm run db:generate` and is not committed.
-- `apps/api/prisma`: User, Sender, Email and Outbox schema. Every scheduled email and its outbox row commit in one database transaction.
-- Redis persists BullMQ jobs using AOF. The outbox dispatcher recovers unpublished rows and uses deterministic IDs. Its short recovery interval is for publication recovery; BullMQ delayed jobs are the primary scheduler.
-- SIGINT/SIGTERM stops HTTP intake, closes the worker and queue, quits Redis and disconnects Prisma.
-- PostgreSQL remains authoritative. Elasticsearch search is opportunistic with PostgreSQL fallback; `POST /api/search/reindex` rebuilds up to 5,000 rows for the signed-in user.
-- Bull Board is mounted at `/admin/queues` and requires an authenticated session.
+```powershell
+npm install
+docker compose up -d
+npm run db:generate
+npm run db:migrate
+```
 
-## Scheduling and reliability
+Compose starts PostgreSQL on port 5432, Redis on 6379, and Elasticsearch on 9200. Its development database defaults are:
 
-`POST /api/emails` accepts `{senderId, recipients, subject, body, startAt, spacingMs, hourlyLimit}`. It checks tenant ownership, filters malformed recipients, caps a batch at 1,000 and creates a sequence of scheduled timestamps. The server's `MIN_SEND_INTERVAL_MS` is a lower bound. The global spacing timestamp and per-sender hourly counter are updated atomically in one Redis Lua script, safe across workers sharing that Redis. An optional `hourlyLimit` updates the sender's configured cap (default `SENDER_HOURLY_LIMIT`). Jobs reaching quota are delayed until the next UTC hour; BullMQ rate-limit handling keeps the job pending. Redis must be shared by all API/worker replicas.
+```text
+DATABASE_URL=postgresql://scheduler:scheduler@localhost:5432/reachinbox?schema=public
+REDIS_URL=redis://localhost:6379
+ELASTICSEARCH_URL=http://localhost:9200
+```
 
-The dispatcher publishes at most 200 outbox entries per pass; later passes continue. On 1,000 simultaneously due messages, delayed jobs become eligible together, but worker concurrency, global spacing and hourly quotas spread actual SMTP calls. Redis is the ordering authority only to the extent jobs enter the queue in creation order; retries and worker scheduling can change strict FIFO ordering. Configure concurrency with `WORKER_CONCURRENCY`.
+### 2. Configure the API environment
 
-SMTP and PostgreSQL cannot participate in one atomic transaction, so exactly-once delivery is not achievable. The worker atomically claims a row before SMTP. Explicit temporary SMTP rejections are retried with exponential backoff, and explicit permanent rejections become `FAILED`. Missing Ethereal credentials are detected before opening an SMTP connection and are recorded as `FAILED`. If SMTP acceptance is ambiguous (for example, a connection drops during `DATA`) or the process crashes after claiming, the row becomes `UNKNOWN` and is not automatically resent. This favors avoiding duplicates; an `UNKNOWN` message may in fact not have reached the recipient and needs operator reconciliation. A crash after SMTP acceptance but before persisting `SENT` therefore has a duplicate-suppression outcome rather than an automatic retry. Future scheduled jobs stay in PostgreSQL outbox and Redis across process restarts; the dispatcher republishes only unpublished outbox rows using deterministic job IDs.
+Create `apps/api/.env`. The API and Prisma workspace commands load environment variables from that file. Add the local service values above and the credentials you want to enable. Example:
 
-## OAuth and notifications
+```env
+NODE_ENV=development
+API_PORT=4000
+API_URL=http://localhost:4000
+WEB_URL=http://localhost:5173
+DATABASE_URL=postgresql://scheduler:scheduler@localhost:5432/reachinbox?schema=public
+REDIS_URL=redis://localhost:6379
+ELASTICSEARCH_URL=http://localhost:9200
+SESSION_SECRET=replace-with-at-least-32-random-characters
 
-Google OAuth uses Passport, server-side sessions, HttpOnly/SameSite cookies, CSRF state handled by OAuth state, and tenant-scoped queries. For local development the default session store is Express MemoryStore; use a production shared session store and HTTPS secure cookies before deployment. The demo's OAuth credentials are configuration-dependent.
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_CALLBACK_URL=http://localhost:4000/auth/google/callback
 
-Slack setup: create a Slack app, set callback URL `http://localhost:4000/auth/slack/callback`, provide `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET`, and grant `chat:write`, `im:write`, and `users:read` bot scopes. The OAuth callback uses a session-bound random state and encrypts the bot token at rest with AES-256-GCM and `TOKEN_ENCRYPTION_KEY`. When the hourly limit is hit, a Redis NX key deduplicates one DM alert per sender/hour. A missing/revoked grant logs a sanitized failure and does not fail email processing. Alerts are posted through Slack `conversations.open` and `chat.postMessage`; a short Redis reservation is released when the API call fails, and a successful alert is deduplicated for that sender/hour. Disconnect removes stored authorization. Reconnect via the dashboard.
+ETHEREAL_HOST=smtp.ethereal.email
+ETHEREAL_PORT=587
+ETHEREAL_USER=
+ETHEREAL_PASSWORD=
 
-## API
+SLACK_CLIENT_ID=
+SLACK_CLIENT_SECRET=
+SLACK_CALLBACK_URL=http://localhost:4000/auth/slack/callback
+TOKEN_ENCRYPTION_KEY=
+QUEUE_ADMIN_EMAILS=
 
-All `/api/*` endpoints except `/health` require Google login and the session cookie.
+WORKER_CONCURRENCY=5
+MIN_SEND_INTERVAL_MS=1000
+SENDER_HOURLY_LIMIT=100
+QUEUE_ATTEMPTS=5
+QUEUE_BACKOFF_MS=5000
+```
 
-- `GET /health` — process liveness.
-- `GET /api/me` — current user profile.
-- `GET, POST /api/senders` — list or add sender `{email,name?}`.
-- `POST /api/emails` — schedule batch; response includes accepted and invalid counts.
-- `GET /api/emails?status=SENT&page=1&limit=25&q=...` (also supports `UNKNOWN` and `ATTENTION`, where attention includes processing, failed and unknown records) — tenant-scoped email listing/search.
-- `GET /api/slack/status`, `DELETE /api/slack` — connection state and disconnect.
-- `POST /api/search/reindex` — reindex the user's rows.
-- `GET /admin/queues` — Bull Board restricted to emails listed in `QUEUE_ADMIN_EMAILS` (comma-separated).
+Keep `apps/api/.env` private and out of Git. In development, the API can generate a temporary session secret if `SESSION_SECRET` is omitted, but a stable secret is better when testing OAuth across restarts. Production requires an explicit database URL and session secret. Generate a 32-byte hex token-encryption key with:
 
-Example schedule body: `{"senderId":"sender-id","recipients":["person@example.com"],"subject":"Hello","body":"<p>Hello</p>","startAt":"2030-01-01T12:00:00.000Z","spacingMs":1000}`.
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
 
-## Tests and verification
+Set the result as `TOKEN_ENCRYPTION_KEY`; it must be 64 hex characters. The same key is needed to decrypt Slack tokens already stored in PostgreSQL.
 
-Final audit verification performed locally on 2026-11-15:
+### 3. Configure Google OAuth
 
-- `npm run db:generate` - passed; generated Prisma client for the `UNKNOWN` status.
-- `npm run db:migrate` - passed; applied `20261115140000_unknown_delivery_state` to local PostgreSQL.
-- `npm test` - passed: 11 API tests and 2 web tests; 5 service-backed API tests are skipped by default.
-- `RUN_INTEGRATION_TESTS=1` service-backed integration - passed 6 tests against local PostgreSQL and Redis database 15, covering auth boundary (including Vite fallback port 5174 CORS), outbox publication/recovery, concurrent quota and global spacing, retry idempotency, and safe delayed-job deferral without losing its lock.
-- `npm run build` - passed API TypeScript compilation and Vite production build.
-- `git diff --check` - passed.
+Create a **Web application** OAuth client in Google Cloud. Add this exact authorized redirect URI:
 
+```text
+http://localhost:4000/auth/google/callback
+```
 
-Google/Slack OAuth and real Slack DMs, Ethereal SMTP, and the full authenticated schedule-to-send flow remain configuration-dependent and were not verified because external credentials were not supplied. Slack API request behavior is unit-tested with a mocked HTTP client; it does not verify an actual Slack workspace grant. Search indexing failure isolation is tested, but live Elasticsearch query/reindex was not exercised in this audit. The supplied Figma page was inaccessible to the viewer, so the dashboard is a reasoned implementation and is not claimed as a visual match.
+Add the client ID and secret to `apps/api/.env`. If Google OAuth consent is in testing mode, add your Google account as a test user. The API redirects back to `WEB_URL` after login. If Vite starts on port 5174, set `WEB_URL=http://localhost:5174` and restart the API.
 
-## Feature checklist
+### 4. Set up Ethereal SMTP
 
+1. Create a test account at [ethereal.email](https://ethereal.email/).
+2. Copy the SMTP username and password shown for that account into `ETHEREAL_USER` and `ETHEREAL_PASSWORD` in `apps/api/.env`.
+3. Keep `ETHEREAL_HOST=smtp.ethereal.email` and `ETHEREAL_PORT=587`, unless your Ethereal account specifies otherwise.
+4. Restart the API after changing environment variables.
 
-- Implemented: tenant-owned email/sender records, multi-recipient scheduling, outbox recovery, delayed BullMQ jobs, retries, distributed spacing/hourly controls, visible unknown-delivery handling, Google login route, Slack OAuth/token encryption/alert path, Elasticsearch indexing/search fallback, allowlisted queue UI, CSV/text parsing, pagination and responsive dashboard.
-- Tested in this audit: API/web unit suite, API/PostgreSQL/Redis integration suite, Prisma generation/migration and production build as listed above.
-- Configuration-dependent: Google login, Slack authorization and notifications, Ethereal SMTP, Elasticsearch indexing, Docker startup.
-- Assumptions/trade-offs: the optional hourly limit in a scheduling request updates the selected sender's limit for future jobs too; it is not an isolated campaign quota. Sender records are created by authenticated API. Search is eventual; status transitions after SMTP have the documented ambiguous crash window. Local sessions use MemoryStore.
+Ethereal captures messages for preview; it does **not** deliver them to real inboxes. A `SENT` status means the configured SMTP server accepted the message. The dashboard shows a **Preview** link when Ethereal provides one. To deliver real email, configure a real SMTP provider instead.
 
-## Five-minute demo
+### 5. Run the backend and frontend
 
-1. Show Google login and the tenant profile.
-2. Add a sender using `POST /api/senders` (use browser devtools or an API client with session cookie).
-3. Upload a CSV/text file, show validated recipient count, enter subject/body and choose start time.
-4. Schedule and show rows in the Scheduled tab and Bull Board.
-5. With Ethereal configured, wait for a due send, open the preview, and show Sent status. Search the recipient/subject.
-6. Connect Slack to demonstrate the status control; actual alert fires after the configured sender quota is reached.
+You can run everything together from the repository root:
+
+```powershell
+npm run dev
+```
+
+Or run each app in its own terminal:
+
+```powershell
+# Terminal 1: Express API, BullMQ worker, and outbox recovery dispatcher
+npm run dev:api
+```
+
+```powershell
+# Terminal 2: React/Vite frontend
+npm run dev:web
+```
+
+Open the Vite **Local** URL printed in the frontend terminal, usually `http://localhost:5173`. If that port is occupied, Vite may choose 5174. The development API allows both localhost ports; set `WEB_URL` to the chosen port so OAuth returns to the correct frontend.
+
+The API process starts Express and the BullMQ worker together. The worker is not a separate required command in this development setup.
+
+### Useful commands
+
+```powershell
+npm run build
+npm test
+```
+
+The service-backed API integration tests are opt-in. With local PostgreSQL and Redis running:
+
+```powershell
+$env:RUN_INTEGRATION_TESTS = "1"
+npm --workspace apps/api run test:integration
+Remove-Item Env:RUN_INTEGRATION_TESTS
+```
+
+## Architecture and scheduling
+
+### Scheduling and persistence
+
+1. The dashboard parses CSV/text recipient files, removes duplicates, validates addresses, and displays the accepted recipient count.
+2. `POST /api/emails` validates the request again, checks that the selected sender belongs to the signed-in user, and caps a batch at 1,000 recipients.
+3. In one PostgreSQL transaction, the API creates each `Email` row and its corresponding `Outbox` row. Scheduled timestamps are spaced using the requested interval, subject to the server's `MIN_SEND_INTERVAL_MS` floor.
+4. The dispatcher publishes outbox rows as BullMQ delayed jobs with deterministic IDs, then records `publishedAt`. It publishes at most 200 rows per pass.
+5. The worker claims an email row before contacting SMTP and updates its state and metadata after the SMTP result.
+
+The delayed BullMQ job is the primary scheduler; it is not a cron task. The API runs a short recovery dispatcher at startup and periodically afterward. It selects only unpublished outbox rows, so an API crash after the database transaction but before queue publication can be recovered without recreating every job.
+
+PostgreSQL stores the durable email/outbox records. Redis is configured with AOF persistence for BullMQ jobs. Future jobs survive normal API and worker restarts. If Redis is lost entirely, the published outbox rows are not automatically reconstructed; Redis persistence and backups matter.
+
+### Worker concurrency, spacing, and hourly quotas
+
+- `WORKER_CONCURRENCY` sets the number of jobs a worker can process at once.
+- A Redis Lua script uses Redis server time to atomically enforce the per-sender UTC-hour quota and a global minimum interval between send reservations. All workers/instances must use the same Redis for the limits to be global.
+- The quota records email IDs, so a retry does not consume the same email's hourly quota twice.
+- A spacing- or quota-limited job is moved back to BullMQ's delayed state without consuming a delivery retry. Quota-limited work is scheduled for the next UTC-hour window.
+- Slack alerts are deduplicated by sender and hour. API failures release the short-lived alert reservation so a later attempt can notify again.
+
+If 1,000 emails become due together, the dispatcher publishes up to 200 per pass and later passes continue. Worker concurrency controls simultaneous processing; the shared Redis script serializes send reservations and spreads actual SMTP attempts according to spacing and quota. Ordering is best-effort: retries and worker scheduling mean strict FIFO is not guaranteed.
+
+### Delivery states and guarantees
+
+Email states are `SCHEDULED`, `PROCESSING`, `SENT`, `FAILED`, and `UNKNOWN`. Temporary SMTP rejections are retried with exponential backoff; explicit permanent rejections are recorded as failed. If SMTP's acceptance is ambiguous, the worker records `UNKNOWN` and suppresses automatic resend to reduce duplicate risk. An `UNKNOWN` message may not actually have reached the recipient and needs review.
+
+SMTP acceptance and a PostgreSQL update cannot be made atomic, so exactly-once delivery is not guaranteed. A crash after SMTP accepts a message but before the database records `SENT` can leave the record `UNKNOWN`; suppressing an automatic retry avoids a likely duplicate but may require manual reconciliation.
+
+## Features implemented
+
+| Area | Implemented features |
+| --- | --- |
+| **Backend: scheduling** | Authenticated APIs for senders and multi-recipient email batches; request validation; scheduled timestamps; paginated/searchable email list; status, error, sent time, SMTP message ID, and preview URL. |
+| **Backend: persistence** | PostgreSQL/Prisma models for users, senders, emails, and outbox; transactional email/outbox creation; deterministic BullMQ job IDs; recovery of unpublished outbox entries; AOF-configured Redis jobs. |
+| **Backend: rate limiting** | Atomic Redis-backed per-sender hourly quotas and global spacing; duplicate quota-reservation protection on retries; delayed rescheduling when limited; deduplicated Slack alert path. |
+| **Backend: concurrency and delivery** | Configurable BullMQ worker concurrency; conditional database claim before SMTP; retries with exponential backoff for retryable outcomes; `FAILED`/`UNKNOWN` handling for definite/ambiguous outcomes; graceful shutdown. |
+| **Backend: integrations and access** | Google OAuth and server sessions; tenant-scoped email/sender APIs; encrypted Slack OAuth tokens and Slack Web API alerts; Elasticsearch metadata search with PostgreSQL fallback and tenant reindex endpoint; allowlisted Bull Board. |
+| **Frontend** | Google login, user profile and logout; Scheduled, Sent, and Needs attention tabs; search and pagination; sender setup; compose form; CSV/text upload and recipient validation; start time, spacing, hourly limit; Slack connect/disconnect state; Ethereal preview links; loading, empty, and error states. |
+
+## Important endpoints
+
+- `GET /health` - process liveness.
+- `GET /api/me` - signed-in profile.
+- `GET, POST /api/senders` - list or add a sender.
+- `POST /api/emails` - schedule a batch.
+- `GET /api/emails?status=SENT&page=1&limit=25&q=...` - list/search emails. `UNKNOWN` and `ATTENTION` are also supported; attention includes processing, failed, and unknown records.
+- `GET /api/slack/status`, `DELETE /api/slack` - Slack connection state and disconnect.
+- `POST /api/search/reindex` - reindex up to 5,000 of the signed-in user's email records.
+- `GET /admin/queues` - Bull Board; access is limited to signed-in addresses in `QUEUE_ADMIN_EMAILS`, for example `admin@example.com,second@example.com`.
+
+## Configuration-dependent integrations and limitations
+
+- Google login requires an OAuth Web client and the Google callback URL above.
+- Slack requires a Slack app, callback `http://localhost:4000/auth/slack/callback`, bot scopes `chat:write`, `im:write`, and `users:read`, and the encryption key.
+- Ethereal SMTP is test-only and does not deliver to real inboxes.
+- Elasticsearch is an optional search index; PostgreSQL remains authoritative. The reindex endpoint processes up to 5,000 rows per request.
+- Local sessions use Express MemoryStore; production needs a shared session store and HTTPS secure cookies.
+- OAuth, real Slack workspace notifications, and real-provider SMTP require credentials and are not verified by unit tests alone.
+- The supplied Figma page was inaccessible during implementation, so a visual match is not claimed.
