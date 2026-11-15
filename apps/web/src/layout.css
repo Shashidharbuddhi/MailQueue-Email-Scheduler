@@ -1,1 +1,14 @@
-.header-actions{display:flex;align-items:center;gap:8px}@media(max-width:680px){.header-actions{gap:5px}.header-actions .outline{font-size:10px;padding:8px}}
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+@media (max-width: 680px) {
+  .header-actions {
+    gap: 5px;
+  }
+  .header-actions .outline {
+    font-size: 10px;
+    padding: 8px;
+  }
+}
