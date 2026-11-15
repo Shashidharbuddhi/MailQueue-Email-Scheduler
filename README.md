@@ -61,7 +61,7 @@ Final audit verification performed locally on 2026-11-15:
 - `npm run db:generate` - passed; generated Prisma client for the `UNKNOWN` status.
 - `npm run db:migrate` - passed; applied `20261115140000_unknown_delivery_state` to local PostgreSQL.
 - `npm test` - passed: 11 API tests and 2 web tests; 5 service-backed API tests are skipped by default.
-- `RUN_INTEGRATION_TESTS=1` service-backed integration - passed 5 tests against local PostgreSQL and Redis database 15, covering auth boundary, outbox publication/recovery, concurrent quota and global spacing, and retry idempotency.
+- `RUN_INTEGRATION_TESTS=1` service-backed integration - passed 5 tests against local PostgreSQL and Redis database 15, covering auth boundary (including Vite fallback port 5174 CORS), outbox publication/recovery, concurrent quota and global spacing, and retry idempotency.
 - `npm run build` - passed API TypeScript compilation and Vite production build.
 - `git diff --check` - passed.
 
