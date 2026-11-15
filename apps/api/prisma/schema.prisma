@@ -13,6 +13,7 @@ enum EmailStatus {
   PROCESSING
   SENT
   FAILED
+  UNKNOWN
 }
 
 model User {

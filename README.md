@@ -31,13 +31,13 @@ For a test SMTP account, create an account at https://ethereal.email and set `ET
 
 The dispatcher publishes at most 200 outbox entries per pass; later passes continue. On 1,000 simultaneously due messages, delayed jobs become eligible together, but worker concurrency, global spacing and hourly quotas spread actual SMTP calls. Redis is the ordering authority only to the extent jobs enter the queue in creation order; retries and worker scheduling can change strict FIFO ordering. Configure concurrency with `WORKER_CONCURRENCY`.
 
-Delivery is **at least once**, not exactly once. SMTP acceptance and the PostgreSQL status update cannot share a transaction: if SMTP accepts a message and the worker crashes before persisting `SENT`, a retry may send a duplicate. The UI and database expose status/error, but cannot resolve that ambiguous outcome automatically. Retries use exponential backoff. Future scheduled jobs stay in PostgreSQL outbox and Redis across process restarts; the dispatcher republishes only unpublished outbox rows.
+SMTP and PostgreSQL cannot participate in one atomic transaction, so exactly-once delivery is not achievable. The worker atomically claims a row before SMTP. Explicit temporary SMTP rejections are retried with exponential backoff, and explicit permanent rejections become `FAILED`. If SMTP acceptance is ambiguous (for example, a connection drops during `DATA`) or the process crashes after claiming, the row becomes `UNKNOWN` and is not automatically resent. This favors avoiding duplicates; an `UNKNOWN` message may in fact not have reached the recipient and needs operator reconciliation. A crash after SMTP acceptance but before persisting `SENT` therefore has a duplicate-suppression outcome rather than an automatic retry. Future scheduled jobs stay in PostgreSQL outbox and Redis across process restarts; the dispatcher republishes only unpublished outbox rows using deterministic job IDs.
 
 ## OAuth and notifications
 
 Google OAuth uses Passport, server-side sessions, HttpOnly/SameSite cookies, CSRF state handled by OAuth state, and tenant-scoped queries. For local development the default session store is Express MemoryStore; use a production shared session store and HTTPS secure cookies before deployment. The demo's OAuth credentials are configuration-dependent.
 
-Slack setup: create a Slack app, set callback URL `http://localhost:4000/auth/slack/callback`, provide `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET`, and grant `chat:write`, `im:write`, and `users:read` bot scopes. The OAuth callback uses a session-bound random state and encrypts the bot token at rest with AES-256-GCM and `TOKEN_ENCRYPTION_KEY`. When the hourly limit is hit, a Redis NX key deduplicates one DM alert per sender/hour. A missing/revoked grant logs a sanitized failure and does not fail email processing. Disconnect removes stored authorization. Reconnect via the dashboard.
+Slack setup: create a Slack app, set callback URL `http://localhost:4000/auth/slack/callback`, provide `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET`, and grant `chat:write`, `im:write`, and `users:read` bot scopes. The OAuth callback uses a session-bound random state and encrypts the bot token at rest with AES-256-GCM and `TOKEN_ENCRYPTION_KEY`. When the hourly limit is hit, a Redis NX key deduplicates one DM alert per sender/hour. A missing/revoked grant logs a sanitized failure and does not fail email processing. Alerts are posted through Slack `conversations.open` and `chat.postMessage`; a short Redis reservation is released when the API call fails, and a successful alert is deduplicated for that sender/hour. Disconnect removes stored authorization. Reconnect via the dashboard.
 
 ## API
 
@@ -47,7 +47,7 @@ All `/api/*` endpoints except `/health` require Google login and the session coo
 - `GET /api/me` — current user profile.
 - `GET, POST /api/senders` — list or add sender `{email,name?}`.
 - `POST /api/emails` — schedule batch; response includes accepted and invalid counts.
-- `GET /api/emails?status=SENT&page=1&limit=25&q=...` — tenant-scoped email listing/search.
+- `GET /api/emails?status=SENT&page=1&limit=25&q=...` (also supports `UNKNOWN` and `ATTENTION`, where attention includes processing, failed and unknown records) — tenant-scoped email listing/search.
 - `GET /api/slack/status`, `DELETE /api/slack` — connection state and disconnect.
 - `POST /api/search/reindex` — reindex the user's rows.
 - `GET /admin/queues` — Bull Board restricted to emails listed in `QUEUE_ADMIN_EMAILS` (comma-separated).
@@ -56,23 +56,23 @@ Example schedule body: `{"senderId":"sender-id","recipients":["person@example.co
 
 ## Tests and verification
 
-Verification performed locally on 2026-11-15:
+Final audit verification performed locally on 2026-11-15:
 
-- `npm run db:generate` — passed.
-- `npm run db:migrate` — applied both migrations; a subsequent deploy reported no pending migrations.
-- `npm run build` — API TypeScript compile and Vite production build passed.
-- `npm test` — passed: 3 unit tests across API/web; 2 integration cases are intentionally skipped in this default command.
-- `RUN_INTEGRATION_TESTS=1` service-backed integration — passed 2 tests against local PostgreSQL/Redis, covering auth boundaries and delayed outbox publication.
-- `npm audit` — found 0 vulnerabilities after upgrading runtime and test dependencies.
-- Docker Compose — PostgreSQL healthy; Redis and Elasticsearch running. Elasticsearch returned its cluster health document.
-- HTTP smoke checks — API `/health` returned 200, private `/api/me` returned 401 without login, and Vite `/` returned 200.
+- `npm run db:generate` - passed; generated Prisma client for the `UNKNOWN` status.
+- `npm run db:migrate` - passed; applied `20261115140000_unknown_delivery_state` to local PostgreSQL.
+- `npm test` - passed: 11 API tests and 2 web tests; 5 service-backed API tests are skipped by default.
+- `RUN_INTEGRATION_TESTS=1` service-backed integration - passed 5 tests against local PostgreSQL and Redis database 15, covering auth boundary, outbox publication/recovery, concurrent quota and global spacing, and retry idempotency.
+- `npm run build` - passed API TypeScript compilation and Vite production build.
+- `git diff --check` - passed.
 
-The authenticated schedule-to-SMTP flow, Google/Slack OAuth, real Slack DMs, Ethereal send, queue restart recovery, distributed quota behavior and reindex search were not exercised end to end because OAuth/SMTP credentials were not provided. Run `npm test`, `npm run build`, and `npm run db:generate` after changes. The supplied Figma page was inaccessible to the viewer, so the dashboard is a reasoned implementation and is not claimed as a visual match.
+
+Google/Slack OAuth and real Slack DMs, Ethereal SMTP, and the full authenticated schedule-to-send flow remain configuration-dependent and were not verified because external credentials were not supplied. Slack API request behavior is unit-tested with a mocked HTTP client; it does not verify an actual Slack workspace grant. Search indexing failure isolation is tested, but live Elasticsearch query/reindex was not exercised in this audit. The supplied Figma page was inaccessible to the viewer, so the dashboard is a reasoned implementation and is not claimed as a visual match.
 
 ## Feature checklist
 
-- Implemented: tenant-owned email/sender records, multi-recipient scheduling, outbox recovery, delayed BullMQ jobs, retries, distributed spacing/hourly controls, Google login route, Slack OAuth/token encryption/alert path, Elasticsearch indexing/search fallback, allowlisted queue UI, CSV/text parsing, pagination and responsive dashboard.
-- Test locally: build, type-check, schema generation/migration and API/UI checks after infrastructure is available.
+
+- Implemented: tenant-owned email/sender records, multi-recipient scheduling, outbox recovery, delayed BullMQ jobs, retries, distributed spacing/hourly controls, visible unknown-delivery handling, Google login route, Slack OAuth/token encryption/alert path, Elasticsearch indexing/search fallback, allowlisted queue UI, CSV/text parsing, pagination and responsive dashboard.
+- Tested in this audit: API/web unit suite, API/PostgreSQL/Redis integration suite, Prisma generation/migration and production build as listed above.
 - Configuration-dependent: Google login, Slack authorization and notifications, Ethereal SMTP, Elasticsearch indexing, Docker startup.
 - Assumptions/trade-offs: the optional hourly limit in a scheduling request updates the selected sender's limit for future jobs too; it is not an isolated campaign quota. Sender records are created by authenticated API. Search is eventual; status transitions after SMTP have the documented ambiguous crash window. Local sessions use MemoryStore.
 
