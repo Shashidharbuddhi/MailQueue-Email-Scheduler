@@ -6,8 +6,8 @@ A TypeScript monorepo for scheduling multi-recipient outreach. PostgreSQL is aut
 
 Requirements: Node.js 20+, Docker Desktop with at least 2 GB available for Elasticsearch, and Google OAuth credentials for sign-in.
 
-1. Copy `.env.example` to `.env` and configure secrets. `SESSION_SECRET` must be at least 32 characters. `TOKEN_ENCRYPTION_KEY` must be 64 hex characters (generate with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`).
-2. Start infrastructure: `docker compose up -d`.
+1. Start infrastructure: `docker compose up -d`. Development defaults point to the included Compose database and use an ephemeral session secret, so the app can start without `.env`.
+2. For Google/Slack/SMTP integrations, copy `.env.example` to `.env` and configure credentials. Production requires explicit `DATABASE_URL` and `SESSION_SECRET`; `SESSION_SECRET` must be at least 32 characters. `TOKEN_ENCRYPTION_KEY` must be 64 hex characters (generate with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`).
 3. Install packages: `npm install`.
 4. Generate Prisma client and migrate: `npm run db:generate` then `npm run db:migrate`.
 5. Start API and web: `npm run dev`.
