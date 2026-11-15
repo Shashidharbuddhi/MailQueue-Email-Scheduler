@@ -19,6 +19,7 @@ describe('SMTP failure classification',()=>{
  it('retries explicit temporary SMTP rejection, stops permanent rejection, and fences ambiguous outcomes',()=>{
   expect(classifySmtpFailure({responseCode:451,command:'DATA'})).toBe('retryable');
   expect(classifySmtpFailure({responseCode:550,command:'RCPT TO'})).toBe('permanent');
+  expect(classifySmtpFailure(new Error('Ethereal SMTP credentials are not configured'))).toBe('permanent');
   expect(classifySmtpFailure({code:'ETIMEDOUT',command:'DATA'})).toBe('ambiguous');
  });
 });

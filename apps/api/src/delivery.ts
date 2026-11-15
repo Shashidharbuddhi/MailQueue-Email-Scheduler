@@ -6,6 +6,9 @@ export type SmtpFailureKind='retryable'|'permanent'|'ambiguous';
 
 export function classifySmtpFailure(error:unknown):SmtpFailureKind{
  const e=error as {responseCode?:unknown;command?:unknown;code?:unknown};
+ const message=error instanceof Error?error.message:String((e as {message?:unknown})?.message??'');
+ // This happens before Nodemailer opens a socket, so SMTP cannot have accepted a message.
+ if(message==='Ethereal SMTP credentials are not configured')return 'permanent';
  const responseCode=Number(e?.responseCode);
  if(Number.isInteger(responseCode)&&responseCode>=400&&responseCode<500)return 'retryable';
  if(Number.isInteger(responseCode)&&responseCode>=500&&responseCode<600)return 'permanent';

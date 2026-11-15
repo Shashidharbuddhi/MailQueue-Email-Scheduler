@@ -31,7 +31,7 @@ For a test SMTP account, create an account at https://ethereal.email and set `ET
 
 The dispatcher publishes at most 200 outbox entries per pass; later passes continue. On 1,000 simultaneously due messages, delayed jobs become eligible together, but worker concurrency, global spacing and hourly quotas spread actual SMTP calls. Redis is the ordering authority only to the extent jobs enter the queue in creation order; retries and worker scheduling can change strict FIFO ordering. Configure concurrency with `WORKER_CONCURRENCY`.
 
-SMTP and PostgreSQL cannot participate in one atomic transaction, so exactly-once delivery is not achievable. The worker atomically claims a row before SMTP. Explicit temporary SMTP rejections are retried with exponential backoff, and explicit permanent rejections become `FAILED`. If SMTP acceptance is ambiguous (for example, a connection drops during `DATA`) or the process crashes after claiming, the row becomes `UNKNOWN` and is not automatically resent. This favors avoiding duplicates; an `UNKNOWN` message may in fact not have reached the recipient and needs operator reconciliation. A crash after SMTP acceptance but before persisting `SENT` therefore has a duplicate-suppression outcome rather than an automatic retry. Future scheduled jobs stay in PostgreSQL outbox and Redis across process restarts; the dispatcher republishes only unpublished outbox rows using deterministic job IDs.
+SMTP and PostgreSQL cannot participate in one atomic transaction, so exactly-once delivery is not achievable. The worker atomically claims a row before SMTP. Explicit temporary SMTP rejections are retried with exponential backoff, and explicit permanent rejections become `FAILED`. Missing Ethereal credentials are detected before opening an SMTP connection and are recorded as `FAILED`. If SMTP acceptance is ambiguous (for example, a connection drops during `DATA`) or the process crashes after claiming, the row becomes `UNKNOWN` and is not automatically resent. This favors avoiding duplicates; an `UNKNOWN` message may in fact not have reached the recipient and needs operator reconciliation. A crash after SMTP acceptance but before persisting `SENT` therefore has a duplicate-suppression outcome rather than an automatic retry. Future scheduled jobs stay in PostgreSQL outbox and Redis across process restarts; the dispatcher republishes only unpublished outbox rows using deterministic job IDs.
 
 ## OAuth and notifications
 
@@ -61,7 +61,7 @@ Final audit verification performed locally on 2026-11-15:
 - `npm run db:generate` - passed; generated Prisma client for the `UNKNOWN` status.
 - `npm run db:migrate` - passed; applied `20261115140000_unknown_delivery_state` to local PostgreSQL.
 - `npm test` - passed: 11 API tests and 2 web tests; 5 service-backed API tests are skipped by default.
-- `RUN_INTEGRATION_TESTS=1` service-backed integration - passed 5 tests against local PostgreSQL and Redis database 15, covering auth boundary (including Vite fallback port 5174 CORS), outbox publication/recovery, concurrent quota and global spacing, and retry idempotency.
+- `RUN_INTEGRATION_TESTS=1` service-backed integration - passed 6 tests against local PostgreSQL and Redis database 15, covering auth boundary (including Vite fallback port 5174 CORS), outbox publication/recovery, concurrent quota and global spacing, retry idempotency, and safe delayed-job deferral without losing its lock.
 - `npm run build` - passed API TypeScript compilation and Vite production build.
 - `git diff --check` - passed.
 
