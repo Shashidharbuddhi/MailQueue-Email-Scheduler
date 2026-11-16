@@ -64,8 +64,8 @@ export function createServer() {
       saveUninitialized: false,
       cookie: {
         httpOnly: true,
-        sameSite: "lax",
-        secure: env.NODE_ENV === "production",
+        sameSite: "none",
+        secure: true,
         maxAge: 7 * 86400000,
       },
     }),
