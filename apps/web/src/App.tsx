@@ -33,7 +33,9 @@ type Email = {
   error?: string;
   sender: Sender;
 };
-const API = import.meta.env.VITE_API_URL || "http://localhost:4000";
+const API = (
+  import.meta.env.VITE_API_URL || "http://localhost:4000"
+).replace(/\/+$/, "");
 async function api<T>(path: string, opts: RequestInit = {}): Promise<T> {
   const r = await fetch(`${API}${path}`, {
     credentials: "include",
