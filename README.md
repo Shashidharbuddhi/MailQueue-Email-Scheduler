@@ -59,7 +59,7 @@ Create **New → Web Service**, connect the repository, then use:
 | Start Command | `npm --workspace apps/api run start` |
 | Health Check Path | `/health` |
 
-Render injects `PORT`; the API now listens on that value. Set `DATABASE_URL` at build and runtime because Prisma generation/migration reads the configured datasource. Render pre-deploy commands are available for paid web services, private services, and workers; for a plan without pre-deploy, run `npm run db:migrate` from a one-off shell after setting `DATABASE_URL`, before sending traffic. See [Render deploy commands](https://render.com/docs/deploys).
+Render injects `PORT`; the API now listens on that value. Set `DATABASE_URL` at build and runtime because Prisma generation/migration reads the configured datasource. Keep the exact same production PostgreSQL URL (database and schema) on API and worker. The API pre-deploy command applies migrations before the new API starts. The `start` and `start:worker` package scripts also run `npm run db:migrate` and stop if it fails; only after migration success do their entry points begin outbox recovery. Render pre-deploy commands are available for paid web services, private services, and workers; for a plan without pre-deploy, the start-script migration gate still runs. See [Render deploy commands](https://render.com/docs/deploys).
 
 ### Render: BullMQ Background Worker
 
@@ -69,7 +69,7 @@ Create **New → Background Worker** from the same repo and branch. Use the same
 npm --workspace apps/api run start:worker
 ```
 
-Do not set a health-check path. The worker does not listen for HTTP requests. It has a separate entry point and is the only process that consumes jobs. The API also runs a bounded transactional-outbox recovery dispatcher, so committed but unpublished emails are recovered even if the API or worker restarted. Both recovery dispatchers can run concurrently safely because outbox records are unpublished-only and BullMQ job IDs are deterministic.
+Do not set a health-check path. The worker does not listen for HTTP requests. It has a separate entry point and is the only process that consumes jobs. Its start script runs the same pending-migration command before starting worker/outbox recovery. Render's API and worker must have the same `DATABASE_URL`. The API also runs a bounded transactional-outbox recovery dispatcher, so committed but unpublished emails are recovered even if the API or worker restarted. Both recovery dispatchers can run concurrently safely because outbox records are unpublished-only and BullMQ job IDs are deterministic.
 
 ### Render: Elasticsearch
 
