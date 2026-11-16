@@ -54,7 +54,7 @@ Create **New → Web Service**, connect the repository, then use:
 | Root Directory | `.` |
 | Runtime | Node |
 | Region | Same as PostgreSQL and Key Value |
-| Build Command | `npm ci && npm run db:generate && npm run build --workspace apps/api` |
+| Build Command | `npm ci --include=dev && npm run db:generate && npm run build --workspace apps/api` |
 | Pre-Deploy Command | `npm run db:migrate` (paid Render web service; applies checked-in Prisma migrations before each deploy) |
 | Start Command | `npm --workspace apps/api run start` |
 | Health Check Path | `/health` |
@@ -63,7 +63,7 @@ Render injects `PORT`; the API now listens on that value. Set `DATABASE_URL` at 
 
 ### Render: BullMQ Background Worker
 
-Create **New → Background Worker** from the same repo and branch. Use the same Root Directory, Node runtime, region, and build command as the API. Set **Start Command** to:
+Create **New → Background Worker** from the same repo and branch. Use the same Root Directory, Node runtime, region, and build command as the API. Including dev dependencies ensures the TypeScript and Prisma CLI tools are installed even when `NODE_ENV=production`. Set **Start Command** to:
 
 ```sh
 npm --workspace apps/api run start:worker

@@ -10,7 +10,11 @@ import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import passport from "passport";
-import { Strategy as GoogleStrategy } from "passport-google-oauth20";
+import {
+  Strategy as GoogleStrategy,
+  type Profile as GoogleProfile,
+  type VerifyCallback as GoogleVerifyCallback,
+} from "passport-google-oauth20";
 import { Queue } from "bullmq";
 import { ExpressAdapter } from "@bull-board/express";
 import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
@@ -84,7 +88,12 @@ export function createServer() {
           callbackURL: env.GOOGLE_CALLBACK_URL,
           state: true,
         },
-        async (_a, _r, profile, done) => {
+        async (
+          _accessToken: string,
+          _refreshToken: string,
+          profile: GoogleProfile,
+          done: GoogleVerifyCallback,
+        ) => {
           try {
             const email = profile.emails?.[0]?.value;
             if (!email)
@@ -110,7 +119,9 @@ export function createServer() {
         },
       ),
     );
-  app.get("/health", (_q, r) => r.json({ ok: true }));
+  app.get("/health", (_req: Request, res: Response) =>
+    res.json({ ok: true }),
+  );
   app.get("/auth/google", (req: Request, res: Response, next: NextFunction) => {
     if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET)
       return res.status(503).json({ error: "Google OAuth is not configured" });
