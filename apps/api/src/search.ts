@@ -1,6 +1,11 @@
 import { Client } from "@elastic/elasticsearch";
 import { env } from "./config.js";
-export const elastic = new Client({ node: env.ELASTICSEARCH_URL });
+export const elastic = new Client({
+  node: env.ELASTICSEARCH_URL,
+  ...(env.ELASTICSEARCH_API_KEY
+    ? { auth: { apiKey: env.ELASTICSEARCH_API_KEY } }
+    : {}),
+});
 export async function indexEmail(doc: {
   id: string;
   userId: string;

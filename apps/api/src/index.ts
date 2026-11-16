@@ -1,10 +1,18 @@
 import { createServer, shutdownServer } from "./server.js";
 import { env } from "./config.js";
+import { startOutboxRecovery } from "./recovery.js";
+const stopRecovery = startOutboxRecovery();
 const app = createServer();
-const server = app.listen(env.API_PORT, () =>
-  console.log(`API listening on ${env.API_PORT}`),
+const port = env.PORT ?? env.API_PORT;
+const server = app.listen(port, () =>
+  console.log(`API listening on ${port}`),
 );
-const shutdown = () =>
+let shuttingDown = false;
+const shutdown = () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  stopRecovery();
   server.close(() => void shutdownServer().finally(() => process.exit(0)));
+};
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);

@@ -5,6 +5,7 @@ import express, {
   type NextFunction,
 } from "express";
 import session from "express-session";
+import { RedisStore } from "connect-redis";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
@@ -16,12 +17,11 @@ import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
 import { createBullBoard } from "@bull-board/api";
 import { prisma } from "./store.js";
 import { env } from "./config.js";
-import { dispatchOutbox, queue, runWorker, shutdownQueue } from "./queue.js";
+import { dispatchOutbox, queue, redis, shutdownQueue } from "./queue.js";
 import { indexEmail, elastic } from "./search.js";
 import { randomUUID } from "node:crypto";
 import { seal, unseal } from "./secure.js";
 const webBase = () => env.WEB_URL;
-let recoveryTimer: ReturnType<typeof setInterval> | undefined;
 declare module "express-session" {
   interface SessionData {
     userId?: string;
@@ -54,6 +54,7 @@ export function createServer() {
   app.use(express.json({ limit: "1mb" }));
   app.use(
     session({
+      store: new RedisStore({ client: redis, prefix: "reachinbox:session:" }),
       secret: env.SESSION_SECRET,
       resave: false,
       saveUninitialized: false,
@@ -490,33 +491,9 @@ export function createServer() {
     );
     res.status(500).json({ error: "Internal server error" });
   });
-  void dispatchOutbox().catch((e) =>
-    console.error(
-      "Outbox recovery failed",
-      e instanceof Error ? e.message : "unknown",
-    ),
-  );
-  recoveryTimer = setInterval(
-    () =>
-      void dispatchOutbox().catch((e) =>
-        console.error(
-          "Outbox recovery failed",
-          e instanceof Error ? e.message : "unknown",
-        ),
-      ),
-    5000,
-  );
-  recoveryTimer.unref();
-  void runWorker().catch((e) =>
-    console.error(
-      "Worker startup failed",
-      e instanceof Error ? e.message : "unknown",
-    ),
-  );
   return app;
 }
 export async function shutdownServer() {
-  if (recoveryTimer) clearInterval(recoveryTimer);
   await shutdownQueue();
   await prisma.$disconnect();
 }

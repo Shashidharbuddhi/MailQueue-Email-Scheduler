@@ -13,7 +13,8 @@ describe("Slack token encryption", () => {
     expect(unseal(a)).toBe("secret-token");
     expect(a).not.toBe(b);
     expect(a).not.toContain("secret-token");
-    expect(() => unseal(a.slice(0, -1) + "0")).toThrow();
+    const tampered = a.slice(0, -1) + (a.endsWith("0") ? "1" : "0");
+    expect(() => unseal(tampered)).toThrow();
     vi.unstubAllEnvs();
   });
 });

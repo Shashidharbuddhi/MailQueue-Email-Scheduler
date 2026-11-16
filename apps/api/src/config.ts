@@ -4,11 +4,13 @@ import { randomBytes } from "node:crypto";
 const schema = z.object({
   NODE_ENV: z.string().default("development"),
   API_PORT: z.coerce.number().default(4000),
+  PORT: z.coerce.number().int().positive().optional(),
   API_URL: z.string().default("http://localhost:4000"),
   WEB_URL: z.string().default("http://localhost:5173"),
   DATABASE_URL: z.string().min(1).optional(),
   REDIS_URL: z.string().default("redis://localhost:6379"),
   ELASTICSEARCH_URL: z.string().default("http://localhost:9200"),
+  ELASTICSEARCH_API_KEY: z.string().optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
   GOOGLE_CALLBACK_URL: z

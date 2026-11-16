@@ -1,106 +1,164 @@
 # ReachInbox Email Scheduler
 
-A TypeScript monorepo for scheduling email campaigns. The web app is built with React, Vite, and Tailwind CSS. The API uses Express and Prisma. PostgreSQL is the source of truth; BullMQ and Redis coordinate delayed work and distributed sending limits.
+React/Vite dashboard and Express API for scheduling email batches. PostgreSQL is authoritative for users, senders, email state, and the transactional outbox. BullMQ uses Redis for delayed jobs and distributed send limits. A separate worker sends through Nodemailer/Ethereal. Elasticsearch is a rebuildable search index.
 
-## Requirements
+## Deploy frontend to Vercel and backend to Render
 
-- Node.js 20 or later and npm
-- Docker Desktop with enough memory for PostgreSQL, Redis, and Elasticsearch
-- Google OAuth credentials for sign-in
-- Optional: an Ethereal account for SMTP testing, and Slack app credentials for notifications
+This repository is a monorepo. Deploy the web UI as a Vercel static site; run the API and BullMQ worker as two independent Render services. Do not deploy the worker to Vercel: it must stay alive to consume Redis jobs.
 
-## Local setup
+### Before you start
 
-### 1. Install dependencies and start infrastructure
+1. Push this repository to GitHub and import the existing repo (`Shashidharbuddhi/Outbox-Labs---Email-Scheduler`) into Vercel and Render. Use branch `main` unless you intentionally deploy another branch.
+2. Choose one Render region for the API, worker, PostgreSQL, and Key Value. Keep these services in the same region so they can use private service URLs.
+3. Create persistent Render PostgreSQL and paid Render Key Value with **Journal + Snapshot** persistence. Free Postgres expires after 30 days; free Key Value data can disappear on restart, so neither is suitable for durable scheduled jobs. Render documents these free-tier limitations and paid Key Value persistence [here](https://render.com/docs/free) and [here](https://render.com/docs/key-value).
+4. Create or select an Elasticsearch deployment compatible with Elasticsearch 8.15. The app supports an endpoint plus an optional API key. Elastic Cloud is the simplest managed option; a self-hosted Elasticsearch service needs persistent storage and is operationally heavier. Do not point the app at an ephemeral container filesystem.
+5. Create a Google OAuth Web client, a Slack app (if notifications are needed), and an Ethereal test account. These provider setup steps are below.
 
-Run these commands from the repository root:
+### Vercel: frontend project
 
-```powershell
-npm install
-docker compose up -d
-npm run db:generate
-npm run db:migrate
+In **Vercel → Add New → Project**, import the repository above. Set:
+
+| Setting | Value |
+| --- | --- |
+| Root Directory | `.` (repository root; do not set `apps/web`, because npm workspaces and the lockfile live at the root) |
+| Framework Preset | `Other` |
+| Install Command | `npm ci` |
+| Build Command | `npm run build --workspace apps/web` |
+| Output Directory | `apps/web/dist` |
+| Development Command | leave blank |
+
+Vercel serves the Vite build from the configured output directory. The project has no client-side routes beyond `/`, so no rewrite is required. Vercel documents root-relative output directories and custom build commands in its [build configuration guide](https://vercel.com/docs/builds/configure-a-build).
+
+Set this **Production** environment variable before deploying (also add it for Preview if previews should talk to the same API):
+
+| Name | Value | Exposure |
+| --- | --- | --- |
+| `VITE_API_URL` | `https://<your-api-service>.onrender.com` or your API custom domain, with no trailing slash | Public browser URL; not a secret |
+
+The frontend uses `VITE_API_URL` and falls back to localhost only for local development. Never put OAuth client secrets, SMTP credentials, session secrets, Slack tokens, or database/Redis credentials in Vercel frontend variables: Vite embeds `VITE_*` values in the browser bundle.
+
+Deploy once to obtain the Vercel URL. For reliable cookie-based OAuth, configure custom domains under the **same registrable domain**, for example `app.example.com` on Vercel and `api.example.com` on Render. The API uses secure `SameSite=Lax` session cookies and credentialed CORS; default `vercel.app` and `onrender.com` hosts are different sites and browser third-party-cookie policies can block sessions. Set the exact frontend origin in `WEB_URL`, and the exact API base URL in Vercel `VITE_API_URL`.
+
+### Render: PostgreSQL and Key Value
+
+Create these first using **New → PostgreSQL** and **New → Key Value**. Choose a paid persistent Key Value plan and Journal + Snapshot persistence for durable delayed jobs. Keep all services in the same region and use their **internal** connection URLs. Render Key Value supports `redis://` internal URLs and `rediss://` external TLS URLs; prefer the internal URL for services on Render [documentation](https://render.com/docs/key-value). Do not enable external database/Redis access unless you need it.
+
+Copy the PostgreSQL **Internal Database URL** and the Key Value **Internal URL** from their dashboards into the environment variables below. These values are service-specific and cannot be known before provisioning. Never paste them into Git.
+
+### Render: API Web Service
+
+Create **New → Web Service**, connect the repository, then use:
+
+| Setting | Value |
+| --- | --- |
+| Root Directory | `.` |
+| Runtime | Node |
+| Region | Same as PostgreSQL and Key Value |
+| Build Command | `npm ci && npm run db:generate && npm run build --workspace apps/api` |
+| Pre-Deploy Command | `npm run db:migrate` (paid Render web service; applies checked-in Prisma migrations before each deploy) |
+| Start Command | `npm --workspace apps/api run start` |
+| Health Check Path | `/health` |
+
+Render injects `PORT`; the API now listens on that value. Set `DATABASE_URL` at build and runtime because Prisma generation/migration reads the configured datasource. Render pre-deploy commands are available for paid web services, private services, and workers; for a plan without pre-deploy, run `npm run db:migrate` from a one-off shell after setting `DATABASE_URL`, before sending traffic. See [Render deploy commands](https://render.com/docs/deploys).
+
+### Render: BullMQ Background Worker
+
+Create **New → Background Worker** from the same repo and branch. Use the same Root Directory, Node runtime, region, and build command as the API. Set **Start Command** to:
+
+```sh
+npm --workspace apps/api run start:worker
 ```
 
-Compose starts PostgreSQL on port 5432, Redis on 6379, and Elasticsearch on 9200. Its development database defaults are:
+Do not set a health-check path. The worker does not listen for HTTP requests. It has a separate entry point and is the only process that consumes jobs. The API also runs a bounded transactional-outbox recovery dispatcher, so committed but unpublished emails are recovered even if the API or worker restarted. Both recovery dispatchers can run concurrently safely because outbox records are unpublished-only and BullMQ job IDs are deterministic.
 
-```text
-DATABASE_URL=postgresql://scheduler:scheduler@localhost:5432/reachinbox?schema=public
-REDIS_URL=redis://localhost:6379
-ELASTICSEARCH_URL=http://localhost:9200
-```
+### Render: Elasticsearch
 
-### 2. Configure the API environment
+Use an Elasticsearch 8-compatible managed deployment or host a private Elasticsearch service with a persistent disk and adequate memory. Set its HTTPS endpoint in `ELASTICSEARCH_URL` and, when authentication is enabled, its base64/API key in `ELASTICSEARCH_API_KEY`. Give both API and worker access. If Elasticsearch is temporarily unavailable, indexing is best-effort and email delivery continues; list search falls back to PostgreSQL. PostgreSQL remains authoritative, and the authenticated `POST /api/search/reindex` endpoint rebuilds up to 5,000 of the current user's rows per request.
 
-Copy the root example into the API workspace, then edit it. The API and Prisma workspace commands load environment variables from `apps/api/.env`:
+### Environment variable placement
 
-```powershell
-if (-not (Test-Path apps/api/.env)) {
-  Copy-Item .env.example apps/api/.env
-}
-```
+Copy `.env.example` for local development only. Configure production values in Render's **Environment** page (use an Environment Group shared by API and worker where practical) and Vercel's project environment settings. The table lists every application setting used by this repository:
 
-The example includes the full environment variable list and placeholders. Keep `apps/api/.env` private and out of Git. If you already have this file, copy only the settings you need instead of overwriting your credentials.
+| Variable | Service | Public/secret | Production value/source |
+| --- | --- | --- | --- |
+| `VITE_API_URL` | Vercel build | Public | API's HTTPS custom domain or Render URL; replace localhost |
+| `NODE_ENV` | Render API, worker | Non-secret | `production` |
+| `PORT` | Render API | Render-managed | Render injects it; do not set manually |
+| `API_PORT` | Local API | Non-secret | Local fallback, default `4000`; Render uses `PORT` |
+| `API_URL` | Render API | Non-secret | Informational base URL currently not read by runtime code; use API URL for reference only |
+| `WEB_URL` | Render API | Public origin | Exact frontend origin, e.g. `https://app.example.com`; must match CORS and post-OAuth redirect |
+| `DATABASE_URL` | Render API, worker, build/migration | Secret | Render PostgreSQL internal URL. Add `?schema=public` only if needed; use internal networking |
+| `REDIS_URL` | Render API, worker | Secret/connection string | Render Key Value internal URL, usually `redis://...`; use `rediss://...` only for external TLS access |
+| `ELASTICSEARCH_URL` | Render API, worker | Private endpoint | Elasticsearch HTTPS endpoint from provider |
+| `ELASTICSEARCH_API_KEY` | Render API, worker | Secret | Optional Elasticsearch API key; leave unset only if endpoint needs no auth |
+| `GOOGLE_CLIENT_ID` | Render API | Public identifier | Google Cloud OAuth Web client ID |
+| `GOOGLE_CLIENT_SECRET` | Render API | Secret | Google Cloud OAuth Web client secret |
+| `GOOGLE_CALLBACK_URL` | Render API + Google Console | Public URL | `https://<api-domain>/auth/google/callback` |
+| `SESSION_SECRET` | Render API | Secret | Random stable string, at least 32 chars; do not rotate without invalidating existing sessions |
+| `SLACK_CLIENT_ID` | Render API | Public identifier | Slack app Basic Information → App Credentials |
+| `SLACK_CLIENT_SECRET` | Render API | Secret | Slack app Basic Information → App Credentials |
+| `SLACK_CALLBACK_URL` | Render API + Slack app | Public URL | `https://<api-domain>/auth/slack/callback` |
+| `TOKEN_ENCRYPTION_KEY` | Render API, worker | Secret | 32 random bytes as 64 hex chars; same key on both services; preserve it or stored tokens cannot be decrypted |
+| `ETHEREAL_HOST` | Render worker | Non-secret | `smtp.ethereal.email` unless account says otherwise |
+| `ETHEREAL_PORT` | Render worker | Non-secret | Ethereal SMTP port, normally `587` |
+| `ETHEREAL_USER` | Render worker | Secret | SMTP username from Ethereal account |
+| `ETHEREAL_PASSWORD` | Render worker | Secret | SMTP password from Ethereal account |
+| `WORKER_CONCURRENCY` | Render worker | Non-secret | Jobs processed concurrently by this worker, e.g. `5` |
+| `MIN_SEND_INTERVAL_MS` | Render API, worker | Non-secret | Minimum global spacing in milliseconds; configure identically on both services (e.g. `1000`) |
+| `SENDER_HOURLY_LIMIT` | Render API, worker | Non-secret | Default per-sender hourly quota, e.g. `100` |
+| `QUEUE_ATTEMPTS` | Render API, worker | Non-secret | BullMQ retry count; same value on both, e.g. `5` |
+| `QUEUE_BACKOFF_MS` | Render API, worker | Non-secret | Base exponential retry delay in ms; same value on both, e.g. `5000` |
+| `QUEUE_ADMIN_EMAILS` | Render API | Private configuration | Comma-separated Google account email allowlist for `/admin/queues` |
 
-In development, `SESSION_SECRET` can be omitted to generate an ephemeral value, but use a stable private value when testing OAuth across API restarts. Production requires an explicit database URL and session secret. Generate a 32-byte hex key for Slack token encryption with:
+Generate secrets locally, without putting them in command history shared with anyone:
 
-```powershell
+```sh
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-Set the result as `TOKEN_ENCRYPTION_KEY`; it must be 64 hex characters. The same key is needed to decrypt Slack tokens already stored in PostgreSQL.
+Use one generated value for `TOKEN_ENCRYPTION_KEY`; for `SESSION_SECRET`, use a different random secret of at least 32 characters. Do not print or commit real `.env` files.
 
-### 3. Configure Google OAuth
+### Google OAuth provider setup
 
-Create a **Web application** OAuth client in Google Cloud. Add this exact authorized redirect URI:
+In Google Cloud Console, create an OAuth Client ID of type **Web application**. Add this exact **Authorized redirect URI**:
 
 ```text
-http://localhost:4000/auth/google/callback
+https://<api-domain>/auth/google/callback
 ```
 
-Add the client ID and secret to `apps/api/.env`. If Google OAuth consent is in testing mode, add your Google account as a test user. The API redirects back to `WEB_URL` after login. If Vite starts on port 5174, set `WEB_URL=http://localhost:5174` and restart the API.
+Set the matching client ID, secret, and callback in Render. Add the frontend origin as an **Authorized JavaScript origin** if required by the consent/client setup (this server-side Passport flow itself redirects through the API; the critical value is the callback URI). Add test users if the consent screen remains in testing. OAuth is configuration-dependent and cannot complete until the provider values and domain are set.
 
-### 4. Set up Ethereal SMTP
+### Slack OAuth provider setup
 
-1. Create a test account at [ethereal.email](https://ethereal.email/).
-2. Copy the SMTP username and password shown for that account into `ETHEREAL_USER` and `ETHEREAL_PASSWORD` in `apps/api/.env`.
-3. Keep `ETHEREAL_HOST=smtp.ethereal.email` and `ETHEREAL_PORT=587`, unless your Ethereal account specifies otherwise.
-4. Restart the API after changing environment variables.
+In Slack API → Your Apps → OAuth & Permissions:
 
-Ethereal captures messages for preview; it does **not** deliver them to real inboxes. A `SENT` status means the configured SMTP server accepted the message. The dashboard shows a **Preview** link when Ethereal provides one. To deliver real email, configure a real SMTP provider instead.
+1. Add redirect URL `https://<api-domain>/auth/slack/callback` exactly.
+2. Add bot token scopes `chat:write`, `im:write`, and `users:read`.
+3. Install/reinstall the app to the workspace after changing scopes, then provide the app client ID and secret in Render.
+4. Set the same 64-character `TOKEN_ENCRYPTION_KEY` on API and worker. The API handles OAuth/state validation and stores the AES-256-GCM-encrypted bot token in PostgreSQL; the worker decrypts it only to send a real Slack DM. Do not manually copy bot tokens into frontend settings.
 
-### 5. Run the backend and frontend
+The OAuth callback and messaging calls have not been verified against your real Slack workspace; they require your app installation, workspace authorization, and deployed HTTPS callback.
 
-You can run everything together from the repository root:
+### Ethereal SMTP setup
+
+Create a test account at [Ethereal](https://ethereal.email/), then set `ETHEREAL_USER` and `ETHEREAL_PASSWORD` on the Render worker (the API does not send mail). Keep host `smtp.ethereal.email` and port `587` unless Ethereal shows different settings. An SMTP `SENT` status means Ethereal accepted the test message; it does **not** mean a real recipient inbox received mail. The dashboard's preview link opens the captured message. For actual production delivery, a real SMTP provider must replace/configure the SMTP transport. Ethereal is intentionally retained for testing.
+
+## Local development
+
+Requires Node 20+, npm, and Docker Desktop running. From the repo root in PowerShell:
 
 ```powershell
+npm ci
+docker compose up -d
+Copy-Item .env.example apps/api/.env # only if apps/api/.env does not already exist
+npm run db:generate
+npm run db:migrate
 npm run dev
 ```
 
-Or run each app in its own terminal:
+`npm run dev` starts the API, separate worker, and Vite frontend. Open the Vite URL shown in the terminal. Set `WEB_URL` in `apps/api/.env` to that exact port (5173 or 5174). Do not overwrite an existing `.env` with real credentials.
 
-```powershell
-# Terminal 1: Express API, BullMQ worker, and outbox recovery dispatcher
-npm run dev:api
-```
-
-```powershell
-# Terminal 2: React/Vite frontend
-npm run dev:web
-```
-
-Open the Vite **Local** URL printed in the frontend terminal, usually `http://localhost:5173`. If that port is occupied, Vite may choose 5174. The development API allows both localhost ports; set `WEB_URL` to the chosen port so OAuth returns to the correct frontend.
-
-The API process starts Express and the BullMQ worker together. The worker is not a separate required command in this development setup.
-
-### Useful commands
-
-```powershell
-npm run build
-npm test
-```
-
-The service-backed API integration tests are opt-in. With local PostgreSQL and Redis running:
+Individual commands: `npm run dev:api`, `npm run dev:worker`, `npm run dev:web`. Verification: `npm test`, `npm run build`. Service-backed integration tests need local PostgreSQL and Redis:
 
 ```powershell
 $env:RUN_INTEGRATION_TESTS = "1"
@@ -108,64 +166,43 @@ npm --workspace apps/api run test:integration
 Remove-Item Env:RUN_INTEGRATION_TESTS
 ```
 
-## Architecture and scheduling
+## Architecture and delivery behavior
 
-### Scheduling and persistence
+- The API validates a batch and creates email records plus outbox entries in one PostgreSQL transaction. It publishes delayed BullMQ jobs with deterministic IDs. The API and worker periodically publish only unpublished outbox entries; a crash between DB commit and queue publication is recovered without rebuilding every scheduled job.
+- BullMQ delayed jobs and Redis persistence hold future work. The worker is a long-running Render Background Worker. Use persistent Render Key Value because non-persistent Redis can lose scheduled jobs. Keep PostgreSQL and Redis URLs private and both processes connected to the same instances.
+- Worker concurrency is per worker process. A Redis Lua operation atomically reserves both per-sender hourly quota and the global inter-send interval, so multiple worker processes sharing Redis coordinate. A retry for the same email ID does not consume quota a second time. A quota-limited job is delayed to the next UTC-hour window instead of failed; alert dedupe keys are scoped to sender/hour.
+- On 1,000+ simultaneously due jobs, BullMQ holds the backlog in Redis; configured concurrency bounds active processing and the global reservation serializes spacing. That is throughput-safe but can yield a long queue, and FIFO ordering is best effort rather than strict.
+- SMTP acceptance and PostgreSQL state updates cannot be atomic. A worker crash after SMTP accepts but before `SENT` persistence can cause ambiguity. The system marks unresolved outcomes `UNKNOWN` and suppresses automatic resend where possible; this reduces duplicate risk but can require manual reconciliation. Exactly-once delivery is not promised.
+- Elasticsearch is an eventually consistent, rebuildable index. Search falls back to PostgreSQL on index failure. Search/index failure does not block sending.
+- Bull Board is at `/admin/queues`, requires a Google-authenticated session, and additionally checks `QUEUE_ADMIN_EMAILS`.
 
-1. The dashboard parses CSV/text recipient files, removes duplicates, validates addresses, and displays the accepted recipient count.
-2. `POST /api/emails` validates the request again, checks that the selected sender belongs to the signed-in user, and caps a batch at 1,000 recipients.
-3. In one PostgreSQL transaction, the API creates each `Email` row and its corresponding `Outbox` row. Scheduled timestamps are spaced using the requested interval, subject to the server's `MIN_SEND_INTERVAL_MS` floor.
-4. The dispatcher publishes outbox rows as BullMQ delayed jobs with deterministic IDs, then records `publishedAt`. It publishes at most 200 rows per pass.
-5. The worker claims an email row before contacting SMTP and updates its state and metadata after the SMTP result.
+## Features
 
-The delayed BullMQ job is the primary scheduler; it is not a cron task. The API runs a short recovery dispatcher at startup and periodically afterward. It selects only unpublished outbox rows, so an API crash after the database transaction but before queue publication can be recovered without recreating every job.
-
-PostgreSQL stores the durable email/outbox records. Redis is configured with AOF persistence for BullMQ jobs. Future jobs survive normal API and worker restarts. If Redis is lost entirely, the published outbox rows are not automatically reconstructed; Redis persistence and backups matter.
-
-### Worker concurrency, spacing, and hourly quotas
-
-- `WORKER_CONCURRENCY` sets the number of jobs a worker can process at once.
-- A Redis Lua script uses Redis server time to atomically enforce the per-sender UTC-hour quota and a global minimum interval between send reservations. All workers/instances must use the same Redis for the limits to be global.
-- The quota records email IDs, so a retry does not consume the same email's hourly quota twice.
-- A spacing- or quota-limited job is moved back to BullMQ's delayed state without consuming a delivery retry. Quota-limited work is scheduled for the next UTC-hour window.
-- Slack alerts are deduplicated by sender and hour. API failures release the short-lived alert reservation so a later attempt can notify again.
-
-If 1,000 emails become due together, the dispatcher publishes up to 200 per pass and later passes continue. Worker concurrency controls simultaneous processing; the shared Redis script serializes send reservations and spreads actual SMTP attempts according to spacing and quota. Ordering is best-effort: retries and worker scheduling mean strict FIFO is not guaranteed.
-
-### Delivery states and guarantees
-
-Email states are `SCHEDULED`, `PROCESSING`, `SENT`, `FAILED`, and `UNKNOWN`. Temporary SMTP rejections are retried with exponential backoff; explicit permanent rejections are recorded as failed. If SMTP's acceptance is ambiguous, the worker records `UNKNOWN` and suppresses automatic resend to reduce duplicate risk. An `UNKNOWN` message may not actually have reached the recipient and needs review.
-
-SMTP acceptance and a PostgreSQL update cannot be made atomic, so exactly-once delivery is not guaranteed. A crash after SMTP accepts a message but before the database records `SENT` can leave the record `UNKNOWN`; suppressing an automatic retry avoids a likely duplicate but may require manual reconciliation.
-
-## Features implemented
-
-| Area | Implemented features |
+| Area | Implemented |
 | --- | --- |
-| **Backend: scheduling** | Authenticated APIs for senders and multi-recipient email batches; request validation; scheduled timestamps; paginated/searchable email list; status, error, sent time, SMTP message ID, and preview URL. |
-| **Backend: persistence** | PostgreSQL/Prisma models for users, senders, emails, and outbox; transactional email/outbox creation; deterministic BullMQ job IDs; recovery of unpublished outbox entries; AOF-configured Redis jobs. |
-| **Backend: rate limiting** | Atomic Redis-backed per-sender hourly quotas and global spacing; duplicate quota-reservation protection on retries; delayed rescheduling when limited; deduplicated Slack alert path. |
-| **Backend: concurrency and delivery** | Configurable BullMQ worker concurrency; conditional database claim before SMTP; retries with exponential backoff for retryable outcomes; `FAILED`/`UNKNOWN` handling for definite/ambiguous outcomes; graceful shutdown. |
-| **Backend: integrations and access** | Google OAuth and server sessions; tenant-scoped email/sender APIs; encrypted Slack OAuth tokens and Slack Web API alerts; Elasticsearch metadata search with PostgreSQL fallback and tenant reindex endpoint; allowlisted Bull Board. |
-| **Frontend** | Google login, user profile and logout; Scheduled, Sent, and Needs attention tabs; search and pagination; sender setup; compose form; CSV/text upload and recipient validation; start time, spacing, hourly limit; Slack connect/disconnect state; Ethereal preview links; loading, empty, and error states. |
+| Backend scheduler | Multi-recipient scheduling, sender ownership checks, pagination/search, delivery state and error metadata, deterministic BullMQ jobs, transactional outbox recovery |
+| Persistence/reliability | PostgreSQL/Prisma, Redis delayed queue, restart recovery for unpublished outbox rows, graceful API/worker shutdown, retries/backoff, conservative `UNKNOWN` state |
+| Rate limits/concurrency | Configurable worker concurrency, global Redis-backed spacing, atomic sender hourly quota, deferred jobs, retry quota dedupe, deduplicated Slack alerting |
+| Backend integrations | Google OAuth, Redis-backed sessions, encrypted Slack OAuth token storage and real Slack Web API sends, Ethereal SMTP, Elasticsearch search/reindex, allowlisted Bull Board |
+| Frontend | Google login, profile/logout, dashboard tabs, email compose, CSV/text recipient parsing and validation, sender setup, schedule settings, search/pagination, Slack connection controls, loading/empty/error states |
 
-## Important endpoints
+## Endpoints
 
-- `GET /health` - process liveness.
-- `GET /api/me` - signed-in profile.
-- `GET, POST /api/senders` - list or add a sender.
-- `POST /api/emails` - schedule a batch.
-- `GET /api/emails?status=SENT&page=1&limit=25&q=...` - list/search emails. `UNKNOWN` and `ATTENTION` are also supported; attention includes processing, failed, and unknown records.
-- `GET /api/slack/status`, `DELETE /api/slack` - Slack connection state and disconnect.
-- `POST /api/search/reindex` - reindex up to 5,000 of the signed-in user's email records.
-- `GET /admin/queues` - Bull Board; access is limited to signed-in addresses in `QUEUE_ADMIN_EMAILS`, for example `admin@example.com,second@example.com`.
+- `GET /health` - liveness.
+- `GET /auth/google`, `GET /auth/google/callback` - Google login.
+- `GET /api/me`, `POST /auth/logout` - session profile/logout.
+- `GET, POST /api/senders` - senders for current user.
+- `POST /api/emails` - create a scheduled batch.
+- `GET /api/emails?status=SENT&page=1&limit=25&q=...` - user-scoped list/search.
+- `GET /auth/slack`, `GET /auth/slack/callback`, `GET /api/slack/status`, `DELETE /api/slack` - Slack OAuth and status/disconnect.
+- `POST /api/search/reindex` - reindex up to 5,000 current-user records.
+- `GET /admin/queues` - authenticated and email-allowlisted Bull Board.
 
-## Configuration-dependent integrations and limitations
+## Known deployment limits / checklist
 
-- Google login requires an OAuth Web client and the Google callback URL above.
-- Slack requires a Slack app, callback `http://localhost:4000/auth/slack/callback`, bot scopes `chat:write`, `im:write`, and `users:read`, and the encryption key.
-- Ethereal SMTP is test-only and does not deliver to real inboxes.
-- Elasticsearch is an optional search index; PostgreSQL remains authoritative. The reindex endpoint processes up to 5,000 rows per request.
-- Local sessions use Express MemoryStore; production needs a shared session store and HTTPS secure cookies.
-- OAuth, real Slack workspace notifications, and real-provider SMTP require credentials and are not verified by unit tests alone.
-- The supplied Figma page was inaccessible during implementation, so a visual match is not claimed.
+- **Implemented in this repo:** independent API and worker start commands; platform `PORT`; Redis-backed sessions; optional authenticated Elasticsearch; deployment environment template; outbox recovery in both processes.
+- **Needs your configuration:** create Render/Vercel projects and persistent data services; add domains/environment variables; create Google/Slack/Ethereal credentials; configure OAuth redirect allowlists; add Render SMTP egress allowance/provider as needed.
+- **Not verified here:** live Vercel/Render deployments, provider OAuth callbacks, real Slack workspace DMs, remote Elasticsearch auth, and Ethereal delivery from Render. No cloud services were created by this change.
+- **Data loss constraints:** Render free PostgreSQL expires after 30 days, and free Key Value has no persistence. Use paid durable services for any scheduled jobs/data you need to retain. Paid Render Key Value supports persistence; use Journal + Snapshot.
+- **SMTP caveat:** Ethereal is a preview/test service, not a real delivery provider.
+- The supplied request text ended after “Do not remove Ethereal”; this guide keeps Ethereal and documents its testing role.
