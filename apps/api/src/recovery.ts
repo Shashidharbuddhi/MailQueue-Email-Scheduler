@@ -10,7 +10,7 @@ export function startOutboxRecovery(intervalMs = 5000) {
     void dispatchOutbox()
       .catch((error: unknown) =>
         console.error(
-          "Outbox recovery failed",
+          "[MailQueue] Transactional outbox recovery failed",
           error instanceof Error ? error.message : "unknown",
         ),
       )

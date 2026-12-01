@@ -46,6 +46,7 @@ export const env = {
   ...parsed,
   DATABASE_URL:
     parsed.DATABASE_URL ??
+    // Preserve the existing local database name and its Docker volume.
     "postgresql://scheduler:scheduler@localhost:5432/reachinbox?schema=public",
   SESSION_SECRET:
     parsed.SESSION_SECRET ?? randomBytes(32).toString("base64url"),

@@ -1,5 +1,5 @@
 {
-  "name": "reachinbox-scheduler",
+  "name": "mailqueue",
   "private": true,
   "workspaces": [
     "apps/api",

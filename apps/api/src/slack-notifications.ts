@@ -35,7 +35,7 @@ export async function postRateLimitDm(
     headers,
     body: JSON.stringify({
       channel: opened.channel.id,
-      text: `Sender ${senderEmail} has reached the hourly email limit. Queued emails will resume in the next sending window.`,
+      text: `MailQueue: sender ${senderEmail} has reached the hourly email limit. Queued emails will resume in the next sending window.`,
     }),
     signal: AbortSignal.timeout(10000),
   });

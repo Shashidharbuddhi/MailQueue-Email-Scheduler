@@ -6,7 +6,6 @@ import {
   Check,
   ChevronDown,
   Clock3,
-  Inbox,
   LogOut,
   Mail,
   Plus,
@@ -112,11 +111,9 @@ export default function App() {
     return (
       <main className="login">
         <div className="login-card">
-          <div className="brand">
-            <div className="brand-icon">
-              <Inbox size={23} />
-            </div>
-            <span>outbox</span>
+          <div className="brand" aria-label="MailQueue">
+            <img className="brand-mark" src="/mailqueue-mark.svg" alt="" />
+            <span>MailQueue</span>
           </div>
           <div className="login-art">
             <div className="orbit orbit-a" />
@@ -132,14 +129,14 @@ export default function App() {
               <Check size={17} />
             </div>
           </div>
-          <p className="eyebrow">OUTBOX LABS</p>
+          <p className="eyebrow">ASYNCHRONOUS EMAIL DELIVERY</p>
           <h1>
-            Your outreach,
+            Email delivery,
             <br />
-            right on time.
+            on your schedule.
           </h1>
           <p className="muted centered">
-            Plan, schedule and track every email from one simple workspace.
+            Reliable email scheduling, powered by asynchronous job processing.
           </p>
           <a className="google-btn" href={`${API}/auth/google`}>
             <span className="google-g">G</span>Continue with Google
@@ -149,23 +146,21 @@ export default function App() {
             By continuing, you agree to our Terms of Service and Privacy Policy.
           </p>
         </div>
-        <span className="login-foot">Thoughtful outreach starts here.</span>
+        <span className="login-foot">MailQueue — schedule with confidence.</span>
       </main>
     );
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand side-brand">
-          <div className="brand-icon">
-            <Inbox size={20} />
-          </div>
-          <span>outbox</span>
+        <div className="brand side-brand" aria-label="MailQueue">
+          <img className="brand-mark" src="/mailqueue-mark.svg" alt="" />
+          <span>MailQueue</span>
         </div>
         <button className="workspace">
           <span className="workspace-dot">A</span>
           <span className="workspace-label">
-            <b>Acme Studio</b>
-            <small>Free plan</small>
+            <b>MailQueue workspace</b>
+            <small>Email delivery</small>
           </span>
           <ChevronDown size={15} />
         </button>

@@ -5,7 +5,7 @@ const stopRecovery = startOutboxRecovery();
 const app = createServer();
 const port = env.PORT ?? env.API_PORT;
 const server = app.listen(port, () =>
-  console.log(`API listening on ${port}`),
+  console.log(`[MailQueue API] Listening on port ${port}`),
 );
 let shuttingDown = false;
 const shutdown = () => {

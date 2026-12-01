@@ -50,14 +50,11 @@ button {
   letter-spacing: -1px;
   color: #252535;
 }
-.brand-icon {
+.brand-mark {
   width: 31px;
   height: 31px;
-  display: grid;
-  place-items: center;
-  background: #6957e8;
-  color: white;
-  border-radius: 9px;
+  display: block;
+  flex: 0 0 auto;
 }
 .side-brand {
   padding: 0 6px 27px;

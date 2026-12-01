@@ -1,5 +1,5 @@
 {
-  "name": "@reachinbox/web",
+  "name": "@mailqueue/web",
   "version": "1.0.0",
   "private": true,
   "type": "module",

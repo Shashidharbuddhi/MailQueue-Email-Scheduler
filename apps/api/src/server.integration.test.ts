@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 
 const enabled = process.env.RUN_INTEGRATION_TESTS === "1";
 describe.skipIf(!enabled)(
-  "API, outbox and Redis coordination integration",
+  "MailQueue API, transactional outbox and Redis coordination integration",
   () => {
     let app: any,
       server: any,

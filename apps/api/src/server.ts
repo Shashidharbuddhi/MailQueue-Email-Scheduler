@@ -484,7 +484,11 @@ export function createServer() {
   };
   const board = new ExpressAdapter();
   board.setBasePath("/admin/queues");
-  createBullBoard({ queues: [new BullMQAdapter(queue)], serverAdapter: board });
+  createBullBoard({
+    queues: [new BullMQAdapter(queue)],
+    serverAdapter: board,
+    options: { uiConfig: { boardTitle: "MailQueue Queue Monitor" } },
+  });
   app.use("/admin/queues", queueAdmin, board.getRouter());
   // Integration-safe endpoint for reindexing this tenant's authoritative PostgreSQL rows.
   app.post("/api/search/reindex", auth, async (req: Request, res: Response) => {
@@ -497,7 +501,7 @@ export function createServer() {
   });
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     console.error(
-      "Request failed",
+      "[MailQueue API] Request failed",
       err instanceof Error ? err.message : "unknown",
     );
     res.status(500).json({ error: "Internal server error" });
